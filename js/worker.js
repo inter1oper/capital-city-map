@@ -139,6 +139,7 @@ async function buildings({ url, cells }, signal) {
       put(b.xz[p + k * 2], b.xz[p + k * 2 + 1], foot - 25, -25, i, flags);
       put(b.xz[p + k * 2], b.xz[p + k * 2 + 1], eaves, eaves - foot, i, flags);
     }
+    // The last corner of both triangles of a wall is the same one: the shader counts the windows from it.
     // Counter-clockwise on a north-up map gives a negative sum here, as z grows to the south.
     const out = area < 0;
     for (let k = 0; k < n; k++) {
@@ -225,17 +226,22 @@ async function trees({ dataUrl, colourUrl, buildingUrl, size, seed, limit }, sig
       let wanted = share * cell * cell / crownArea * thin;
       wanted = Math.floor(wanted) + (random() < wanted % 1 ? 1 : 0);
       for (let k = 0; k < wanted; k++) {
-        for (let attempt = 0; attempt < 4; attempt++) {
+        // The picture shows the crowns where the game has them: the darkest green of a few tries is most likely one.
+        let best = null;
+        for (let attempt = 0; attempt < 7; attempt++) {
           const x = (c + random()) * cell;
           const z = (r + random()) * cell;
           if (blocked && blocked.hit(x, z)) continue;
-          const g = groundAt(height, depth, n, x / size * (n - 1), z / size * (n - 1));
-          if (g.depth > -0.1) continue;
           const colour = picture ? picture.at(x / size, z / size) : [70, 88, 52];
           if (picture && !isGreen(colour)) continue;
-          spots.push(x, g.y, z, (0.62 + 0.62 * random()) * (0.75 + 0.35 * share), colour, random());
-          break;
+          if (best && best.colour[1] <= colour[1]) continue;
+          best = { x, z, colour };
+          if (colour[1] < CROWN_GREEN) break;
         }
+        if (!best) continue;
+        const g = groundAt(height, depth, n, best.x / size * (n - 1), best.z / size * (n - 1));
+        if (g.depth > -0.1) continue;
+        spots.push(best.x, g.y, best.z, (0.62 + 0.62 * random()) * (0.75 + 0.35 * share), best.colour, random());
       }
     }
   }
@@ -261,6 +267,7 @@ async function trees({ dataUrl, colourUrl, buildingUrl, size, seed, limit }, sig
   return { result: { place, tint, count, yMin: count ? yMin : 0 }, transfer: [place.buffer, tint.buffer] };
 }
 
+const CROWN_GREEN = 104;     // crowns are painted darker than this, grass lighter
 const isGreen = ([r, g, b]) => g >= b && g >= r * 0.9 && Math.max(r, g, b) - Math.min(r, g, b) > 14;
 
 async function readPicture(url, signal) {

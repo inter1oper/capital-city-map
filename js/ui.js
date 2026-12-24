@@ -292,11 +292,11 @@ export function createUi({ map, places, views, actions }) {
   $('updated').textContent = `Updated ${date}, build ${map.commit}.`;
   $('attribution').textContent = (map.attribution ?? []).join('. ').replace(/\.\./g, '.');
 
-  function notice(text) {
+  function notice(text, stays = false) {
     clearTimeout(noticeTimer);
     $('notice').textContent = text;
     $('notice').hidden = false;
-    noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 2600);
+    if (!stays) noticeTimer = setTimeout(() => { $('notice').hidden = true; }, 2600);
   }
 
   let shownScale = '';
@@ -308,6 +308,7 @@ export function createUi({ map, places, views, actions }) {
       $('plan').setAttribute('aria-pressed', String(plan));
       $('plan').querySelector('span').textContent = plan ? '3D' : '2D';
       $('plan').setAttribute('aria-label', plan ? 'Back to 3D' : 'Look straight down');
+      $('plan').title = plan ? 'Back to 3D (P)' : 'Look straight down (P)';
       $('fly').setAttribute('aria-pressed', String(flying));
     },
     showView(heading, metresPerPixel) {

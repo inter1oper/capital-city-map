@@ -30,6 +30,7 @@ export const shared = {
   uUpright: { value: 1 },                    // 1: buildings and trees stand, 0: flat for the plan view
   uBuildingRange: { value: new THREE.Vector2(quality.buildingRange * 0.8, quality.buildingRange) },
   uFarRange: { value: new THREE.Vector2(quality.farRange * 0.7, quality.farRange) },
+  uTreesOn: { value: 1 },
   uTreeRange: { value: new THREE.Vector2(quality.treeRange * 0.7, quality.treeRange) },
 };
 
@@ -151,10 +152,11 @@ vec3 waterColour(vec3 p, float depth, vec3 bed) {
   vec3 h = normalize(uLightDir + view);
   float tilt = max(dot(h, n), 0.001);
   float slope2 = (1.0 - tilt * tilt) / (tilt * tilt);
-  float s2 = spread * spread * 1.3;
+  float s2 = spread * spread;
   float mirrored = 0.02 + 0.98 * pow(1.0 - max(dot(h, view), 0.0), 5.0);
   float glint = exp(-slope2 / (2.0 * s2)) / (2.0 * s2) * mirrored / (4.0 * max(facing, 0.12) * pow(max(tilt, 0.3), 4.0));
-  return mix(body, mirror, fresnel) + uLight * min(glint, 6.0) * sun * step(0.0, uLightDir.y);
+  glint *= glint / (glint + 0.35);       // without the wide faint skirt, which reads as fog on the water
+  return mix(body, mirror, fresnel) + uLight * min(glint, 4.0) * 0.75 * step(0.0, uLightDir.y);
 }
 `;
 
@@ -182,6 +184,8 @@ void main() {
 
 const TERRAIN_FRAGMENT = COMMON + LIGHT + /* glsl */`
 uniform sampler2D uMap, uParentMap;
+uniform vec2 uTreeRange;
+uniform float uTreesOn;
 uniform vec2 uParentCorner;
 uniform vec4 uTile;
 uniform float uMorph;
@@ -196,9 +200,13 @@ void main() {
   // Close by, a pixel of the picture covers many on the screen: sharpen the edges of roads and paths.
   float zoomed = 1.0 - smoothstep(0.25, 0.9, fwidth(vUv.x) * 512.0 + fwidth(vUv.y) * 512.0);
   if (zoomed > 0.0) {
+    // The colour itself comes from a softer picture, because the files keep it in blocks.
     const vec3 grey = vec3(0.3, 0.6, 0.1);
+    float bright = dot(ground, grey);
+    vec3 even = textureLod(uMap, vUv, 1.3).rgb;
+    ground = mix(ground, even * bright / max(dot(even, grey), 0.004), zoomed);
     float around = dot(textureLod(uMap, vUv, 2.0).rgb, grey);
-    ground *= clamp(1.0 + (1.0 - around / max(dot(ground, grey), 0.004)) * 0.85 * zoomed, 0.5, 1.6);
+    ground *= clamp(1.0 + (1.0 - around / max(bright, 0.004)) * 0.85 * zoomed, 0.5, 1.6);
   }
   // Carriageways are a middle grey, their walks a light one. Cut at the value in between, the edge of a street stays
   // sharp however large the picture is drawn. Roofs in the picture are grey as well, so this ends where houses do.
@@ -207,21 +215,24 @@ void main() {
   float light = dot(seen, vec3(0.333));
   float soft = max(fwidth(light), 0.012);
   float street = (1.0 - smoothstep(0.545 - soft, 0.545 + soft, light)) * smoothstep(0.33, 0.37, light)
-    * (1.0 - smoothstep(0.045, 0.075, grey)) * (1.0 - smoothstep(2400.0, 6000.0, d));
+    * (1.0 - smoothstep(0.034, 0.058, grey)) * (1.0 - smoothstep(2400.0, 6000.0, d));
   vec3 colour;
   // The samples give the water's level every 8 m or more; the picture knows the bank to 2 m, and brooks too narrow
   // for the samples. Painted water is far bluer than it is red, which nothing else on the ground is.
   float painted = smoothstep(1.22, 1.55, ground.b / max(ground.r, 0.002));
   float edge = max(fwidth(vDepth), 0.02);
   float level = smoothstep(-edge, edge, vDepth);
-  float wet = mix(painted, level, smoothstep(0.8, 3.0, abs(vDepth)));
+  float wet = mix(painted, level, vDepth > 0.0 ? smoothstep(0.3, 1.0, vDepth) : smoothstep(0.8, 3.0, -vDepth));
   if (vDepth < -3.0) wet = painted * (1.0 - smoothstep(0.03, 0.12, length(vSlope)));
   if (wet < 1.0) {
     float near = 1.0 - smoothstep(250.0, 1500.0, d);
     vec4 grain = texture2D(uNoise, vPos.xz / 23.0);
     vec4 patches = texture2D(uNoise, vPos.xz / 310.0);
     vec3 albedo = asGround(ground);
-    albedo = mix(albedo, vec3(0.066, 0.067, 0.070), street * 0.86);
+    // Crowns are painted in the picture as well. Where trees stand, the ground between them is grass or what lies around.
+    float crown = (1.0 - smoothstep(0.36, 0.45, seen.g)) * smoothstep(0.03, 0.07, seen.g - max(seen.r, seen.b));
+    albedo = mix(albedo, max(vec3(0.105, 0.128, 0.050), asGround(textureLod(uMap, vUv, 4.0).rgb)), crown * 0.6 * uTreesOn * (1.0 - smoothstep(uTreeRange.x, uTreeRange.y, d)));
+    albedo = mix(albedo, vec3(0.058, 0.064, 0.074), street * 0.88);
     albedo *= 1.0 + near * (1.0 - 0.6 * street) * ((grain.a - 0.5) * 0.6 + (grain.b - 0.5) * 0.45) + (patches.b - 0.5) * 0.16;
     vec3 n = normalize(vec3(-vSlope.x * uRelief, 1.0, -vSlope.y * uRelief));
     colour = shade(albedo, n, sunlight(vPos, n), 1.0);
@@ -237,14 +248,21 @@ void main() {
       float town = 1.0 - smoothstep(0.05, 0.15, around);
       float perPixel = uTile.z / 512.0;
       float coarse = smoothstep(2.5, 14.0, perPixel);
-      vec2 at = fract(vPos.xz / 34.0) - 0.5;
-      float pool = mix(0.62, 0.34 + exp(-dot(at, at) * 13.0) * 1.35, 1.0 - smoothstep(350.0, 2200.0, d));
-      float sparkle = mix(1.0, 0.15 + 2.6 * pow(texture2D(uNoise, vPos.xz / (perPixel * 300.0)).a, 3.0) * 2.4, coarse);
-      float lamps = mix(asphalt * (0.12 + 0.88 * town) * pool, town * (0.30 + 0.70 * asphalt) * 0.80 * sparkle, coarse);
-      colour += mix(vec3(1.0, 0.50, 0.17), vec3(1.0, 0.74, 0.44), patches.a) * lamps * uNight * 0.21;
+      // A pool of light every 34 m; where a pixel holds several of them, their mean.
+      vec2 lampAt = vPos.xz / 34.0;
+      vec2 at = fract(lampAt) - 0.5;
+      float pool = mix(0.10 + 2.1 * exp(-dot(at, at) * 16.0), 0.50, smoothstep(0.35, 1.1, max(fwidth(lampAt.x), fwidth(lampAt.y))));
+      float sparkle = mix(1.0, 0.10 + 7.0 * pow(texture2D(uNoise, vPos.xz / (perPixel * 300.0)).a, 3.4), coarse);
+      float lamps = mix(asphalt * (0.10 + 0.90 * town) * pool, town * (0.25 + 0.75 * asphalt) * 0.72 * sparkle, coarse);
+      colour += mix(vec3(1.0, 0.50, 0.17), vec3(1.0, 0.74, 0.44), patches.a) * lamps * uNight * 0.19;
     }
   }
-  if (wet > 0.0) colour = wet < 1.0 ? mix(colour, waterColour(vPos, vDepth, ground), wet) : waterColour(vPos, vDepth, ground);
+  if (wet > 0.0) {
+    // Crowns are painted over some water, so the picture shows the bed only where it is shallow.
+    float bed = max(painted, 1.0 - level) * (1.0 - smoothstep(0.4, 2.5, vDepth));
+    vec3 water = waterColour(vPos, vDepth, mix(vec3(0.089, 0.162, 0.138), ground, bed));
+    colour = wet < 1.0 ? mix(colour, water, wet) : water;
+  }
   gl_FragColor = finish(haze(colour, vPos));
 }`;
 
@@ -256,6 +274,7 @@ uniform vec2 uBuildingRange, uFarRange;
 uniform float uNearSet;
 varying vec3 vPos;
 varying vec3 vLocal;       // position from the tile's centre, height above the foot
+flat varying vec2 vCorner; // the corner both triangles of a wall end on (worker.js), so windows are counted from there
 varying float vTop;
 varying float vKind, vTone, vPlain;
 void main() {
@@ -275,6 +294,7 @@ void main() {
   p.y = foot + lift;
   vPos = p;
   vLocal = vec3(local.x, above, local.y);
+  vCorner = local;
   vTop = aLook.w;
   vKind = aLook.x;
   vTone = aLook.y / 255.0;
@@ -285,6 +305,7 @@ void main() {
 const BUILDING_FRAGMENT = COMMON + LIGHT + /* glsl */`
 varying vec3 vPos;
 varying vec3 vLocal;
+flat varying vec2 vCorner;
 varying float vTop;
 varying float vKind, vTone, vPlain;
 
@@ -302,15 +323,16 @@ vec3 roofColour(float kind, float t) {
   float u = fract(t * 7.31);
   if (kind < 0.5) return mix(vec3(0.105, 0.10, 0.10), vec3(0.24, 0.19, 0.155), u);
   if (kind < 1.5) return mix(vec3(0.17, 0.165, 0.16), vec3(0.34, 0.32, 0.29), u);
-  if (kind < 3.5) return mix(vec3(0.33, 0.33, 0.325), vec3(0.62, 0.61, 0.58), u);
-  if (kind < 4.5) return mix(vec3(0.42, 0.42, 0.39), vec3(0.66, 0.64, 0.58), u);
+  if (kind < 3.5) return mix(vec3(0.125, 0.13, 0.135), vec3(0.40, 0.39, 0.37), u * u);
+  if (kind < 4.5) return mix(vec3(0.24, 0.24, 0.225), vec3(0.46, 0.44, 0.40), u);
   return mix(vec3(0.26, 0.255, 0.245), vec3(0.46, 0.44, 0.41), u);
 }
 
 void main() {
   vec3 view = vPos - uEye;
   float d = length(view);
-  vec3 n = normalize(cross(dFdx(view), dFdy(view)));
+  vec3 n = normalize(cross(dFdx(vLocal), dFdy(vLocal)));
+  n = normalize(mix(vec3(0.0, 1.0, 0.0), n, uUpright));       // walls laid flat in the plan view count as roof
   float kind = floor(vKind + 0.5);
   float roof = smoothstep(0.35, 0.6, n.y);
   vec3 colour;
@@ -323,10 +345,9 @@ void main() {
   } else {
     colour = wallColour(kind, vTone) * 0.88;
     // Windows: a column every 3 to 4 m along the wall, a row per storey; from far away only their mean is left.
-    vec2 along = normalize(vec2(-n.z, n.x) + 1e-5);
     float storey = kind > 1.5 && kind < 2.5 ? 3.9 : kind > 2.5 ? 5.2 : 3.1;
     float column = kind > 1.5 && kind < 2.5 ? 3.0 : kind > 2.5 && kind < 3.5 ? 9.0 : 3.6;
-    vec2 cell = vec2(dot(vLocal.xz, along) / column, vLocal.y / storey);
+    vec2 cell = vec2(distance(vLocal.xz, vCorner) / column, vLocal.y / storey);
     vec2 f = fract(cell);
     vec2 px = fwidth(cell);
     float detail = 1.0 - smoothstep(0.35, 0.9, max(px.x, px.y));
@@ -336,14 +357,20 @@ void main() {
     float inside = step(0.4, vLocal.y) * step(vLocal.y, vTop - 0.9) * (1.0 - vPlain);
     float pane = mix(share, a.x * a.y, detail) * inside;
     vec2 id = floor(cell) + vTone * 91.0;
-    float pick = hash(id + floor(dot(n.xz, vec2(7.0, 13.0))));
+    float pick = hash(id + vCorner);
     vec3 glass = mix(vec3(0.045, 0.06, 0.07), uSkyLow * 0.22, 0.5 + 0.3 * pick);
     colour = mix(colour, glass, pane * 0.82);
     colour *= mix(0.86, 1.06, smoothstep(vTop - 1.0, vTop - 0.7, vLocal.y));
     float lit = kind < 0.5 ? 0.34 : kind < 1.5 ? 0.42 : kind < 2.5 ? 0.40 : 0.16;
     lit *= 0.6 + 0.8 * fract(vTone * 17.0);
     vec3 warm = mix(vec3(1.0, 0.58, 0.24), vec3(0.95, 0.86, 0.66), fract(pick * 7.0 + (kind > 1.5 ? 0.35 : 0.0)));
-    float on = mix(lit, step(1.0 - lit, pick) * (0.55 + 0.45 * fract(pick * 31.0)), detail);
+    float on = step(1.0 - lit, pick) * (0.55 + 0.45 * fract(pick * 31.0));
+    if (detail < 1.0) {
+      // Further away a cell stands for a group of windows, wide enough to be seen, so a city keeps its sparkle at night.
+      float group = exp2(ceil(max(log2(max(px.x, px.y) * 2.4), 0.0)));
+      float several = hash(floor(cell / group) + vTone * 91.0 + vCorner);
+      on = mix(step(1.0 - lit * 0.8, several) * (0.35 + 0.65 * fract(several * 31.0)), on, detail);
+    }
     lamp = warm * pane * on * uNight * (kind > 1.5 ? 0.85 : 1.0);
     if (kind > 3.5 && kind < 4.5) lamp += vec3(1.0, 0.78, 0.48) * 0.085 * uNight * exp(-vLocal.y * 0.03);
     open = mix(0.52, 1.0, smoothstep(0.0, 9.0, vLocal.y));
@@ -387,10 +414,27 @@ varying vec3 vNormal;
 varying vec3 vColour;
 varying float vOpen;
 void main() {
+  vec3 view = vPos - uEye;
+  float d = length(view);
+  view /= d;
   vec3 n = normalize(vNormal);
-  float sun = sunlight(vPos, n);
-  vec3 c = shade(vColour, n, sun, vOpen);
-  c += vColour * uLight * pow(max(dot(normalize(vPos - uEye), uLightDir), 0.0), 3.0) * 0.35 * sun;
+  // Close by, tufts of leaves break up the shape and its outline.
+  float near = 1.0 - smoothstep(350.0, 1300.0, d);
+  float tone = 1.0;
+  if (near > 0.0) {
+    // Three views along the axes, blended by the way the crown faces, so the tufts are not drawn out anywhere.
+    vec3 side = pow(abs(n), vec3(3.0));
+    side /= side.x + side.y + side.z;
+    vec4 a = texture2D(uNoise, vPos.zy / 27.0) * side.x + texture2D(uNoise, vPos.xz / 27.0) * side.y + texture2D(uNoise, vPos.xy / 27.0) * side.z;
+    float tuft = a.a;
+    if (-dot(n, view) < (tuft - 0.36) * 1.5 * near) discard;
+    n = normalize(n + (a.rgb - 0.5) * 1.7 * near);
+    tone = mix(1.0, 0.45 + 1.1 * tuft, near);
+  }
+  float sun = sunlight(vPos, normalize(vNormal));
+  vec3 leaf = vColour * tone;
+  vec3 c = shade(leaf, n, sun, vOpen);
+  c += leaf * uLight * pow(max(dot(view, uLightDir), 0.0), 3.0) * 0.35 * sun;
   gl_FragColor = finish(haze(c, vPos));
 }`;
 
@@ -415,14 +459,14 @@ void main() {
   vec3 lamp = vec3(0.0);
   if (vDeck.z < 0.5) {
     n = vec3(0.0, 1.0, 0.0);
-    c = vDeck.w > 6.5 ? vec3(0.36, 0.34, 0.30) : vec3(0.135, 0.135, 0.14);
+    c = vDeck.w > 6.5 ? vec3(0.36, 0.34, 0.30) : vec3(0.072, 0.076, 0.083);
     float across = abs(vDeck.x);
-    c = mix(c, vec3(0.42), smoothstep(0.93, 0.95, across));
+    c = mix(c, vec3(0.34), smoothstep(0.93, 0.95, across));
     float line = fwidth(vDeck.x) * 1.2;
     float near = 1.0 - smoothstep(400.0, 1600.0, d);
     if (vDeck.w < 5.5) c = mix(c, vec3(0.75, 0.62, 0.25), near * (1.0 - smoothstep(0.012, 0.012 + line, across)) * 0.8);
     float post = abs(fract(vDeck.y / 38.0) - 0.5) * 2.0;
-    lamp = vec3(1.0, 0.56, 0.22) * uNight * mix(0.05, 0.16 * smoothstep(0.35, 1.0, post), 1.0 - smoothstep(700.0, 3500.0, d));
+    lamp = vec3(1.0, 0.56, 0.22) * uNight * mix(0.06, 0.018 + 0.20 * pow(post, 4.0), 1.0 - smoothstep(700.0, 3500.0, d));
   }
   gl_FragColor = finish(haze(shade(c, n, sunlight(vPos, n), vDeck.z > 0.5 ? 0.7 : 1.0) + lamp, vPos));
 }`;
@@ -494,13 +538,19 @@ void main() {
   gl_FragColor = vec4(c, uOpacity * (1.0 - smoothstep(1.0 - soft * 1.5, 1.0, a)));
 }`;
 
-const NOTHING = 'precision highp float;\nvoid main() { gl_FragColor = vec4(1.0); }';
+// The shadow map keeps only the depth; pick.js reads the same depth back as a colour.
+const DEPTH_FRAGMENT = /* glsl */`
+precision highp float;
+void main() {
+  vec4 parts = fract(gl_FragCoord.z * vec4(1.0, 255.0, 65025.0, 16581375.0));
+  gl_FragColor = parts - vec4(parts.yzw / 255.0, 0.0);
+}`;
 
 // Turns a lit material's vertex shader into one for the shadow pass.
 function pair(vertexShader, fragmentShader, uniforms, options) {
   const all = { ...shared, ...uniforms };
   const lit = new THREE.ShaderMaterial({ vertexShader, fragmentShader, uniforms: all, ...options });
-  const depth = new THREE.ShaderMaterial({ vertexShader, fragmentShader: NOTHING, uniforms: all, colorWrite: false, side: THREE.DoubleSide });
+  const depth = new THREE.ShaderMaterial({ vertexShader, fragmentShader: DEPTH_FRAGMENT, uniforms: all, colorWrite: false, side: THREE.DoubleSide });
   return { lit, depth };
 }
 

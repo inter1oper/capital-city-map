@@ -12,10 +12,10 @@ const KINDS = {
   airport: { reach: [26000], order: 2, font: '700 13px', mark: 'airport' },
   town: { reach: [30000, 30000, 22000], order: 2, font: '700 15px', gap: 6 },
   water: { reach: [42000, 30000, 16000, 9000], order: 3, font: 'italic 400 17px', serif: true, gap: 8 },
-  peak: { reach: [24000, 24000, 16000], order: 3, font: 'italic 400 14px', serif: true, mark: 'peak' },
+  peak: { reach: [24000, 24000, 16000], order: 3, font: 'italic 700 14px', serif: true, mark: 'peak' },
   district: { reach: [22000, 13000, 7600], order: 4, font: '500 14px', gap: 6 },
   landmark: { reach: [9000, 9000, 7000, 6000, 5200], order: 5, font: '500 13px', mark: 'landmark' },
-  park: { reach: [12000, 11000, 9500, 8000], order: 6, font: 'italic 400 15px', serif: true, gap: 4 },
+  park: { reach: [12000, 11000, 9500, 8000], order: 6, font: 'italic 700 14px', serif: true, gap: 4 },
   station: { reach: [4200], order: 7, font: '500 12px', mark: 'station' },
 };
 const SANS = '"Helvetica Neue", Helvetica, "Nimbus Sans", Arial, sans-serif';
@@ -46,10 +46,11 @@ export class Labels {
       const size = parseInt(kind.font.match(/(\d+)px/)[1], 10);
       const lines = wrap(text, pen, kind.mark ? 170 : size * 9);
       const reach = kind.reach[Math.min(label.r ?? 0, kind.reach.length - 1)];
+      const line = Math.round(size * 1.16);
       return {
-        label, style, kind, lines, reach, order: kind.order * 10 + (label.r ?? 0),
+        line, label, style, kind, lines, reach, order: kind.order * 10 + (label.r ?? 0),
         width: Math.max(...lines.map((l) => pen.measureText(l).width)) + (kind.mark ? 18 : 4),
-        height: lines.length * size * 1.16 + 2,
+        height: lines.length * line + 2,
         at: new THREE.Vector3(label.x, Math.max(label.y ?? 0, map.seaLevel), label.z),
         screen: new THREE.Vector3(), seen: false,
       };
@@ -64,9 +65,12 @@ export class Labels {
       this.stale = moved;
       this.#layout(camera, distance, width, height);
     } else if (moved) this.stale = true;
+    const sharp = devicePixelRatio || 1;
     for (const [item, element] of this.active) {
       this.#project(item, camera, width, height);
-      element.style.transform = `translate3d(${item.screen.x.toFixed(1)}px, ${item.screen.y.toFixed(1)}px, 0)`;
+      // On whole pixels of the screen, or the letters blur.
+      const [x, y] = [Math.round(item.screen.x * sharp) / sharp, Math.round(item.screen.y * sharp) / sharp];
+      element.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     }
   }
 
@@ -89,9 +93,10 @@ export class Labels {
       if (far > item.reach * (this.active.has(item) ? 1.06 : 1)) continue;
       if (kind.from && distance < kind.from) continue;
       const s = this.#project(item, camera, width, height);
-      if (s.z > 1 || s.x < -40 || s.y < 40 || s.x > width + 40 || s.y > height + 10) continue;
+      if (s.z > 1 || s.x < -40 || s.y < 0 || s.x > width + 40 || s.y > height + 10) continue;
       const left = kind.mark ? s.x - 9 : s.x - item.width / 2;
       const rect = [left, s.y - item.height / 2, left + item.width, s.y + item.height / 2];
+      if (rect[0] < 6 || rect[2] > width - 6 || rect[3] > height - 4) continue;       // cut off by the window
       const gap = kind.gap ?? 5;
       if (placed.some((r) => rect[0] - gap < r[2] && rect[2] + gap > r[0] && rect[1] - gap < r[3] && rect[3] + gap > r[1])) continue;
       if (this.#behindHill(eye, item.at, far)) continue;
@@ -111,7 +116,7 @@ export class Labels {
   // The parts of the page that lie over the map: no name is set under them.
   #chrome() {
     const found = [];
-    for (const element of document.querySelectorAll('.day output, .tools, .colophon p, .scale, .sheet:not([hidden])')) {
+    for (const element of document.querySelectorAll('.band, .day, .day output, .tools, .imprint, .scale, .sheet:not([hidden])')) {
       const r = element.getBoundingClientRect();
       if (r.width) found.push([r.left, r.top, r.right, r.bottom]);
     }
@@ -136,6 +141,10 @@ export class Labels {
     element.innerHTML = item.kind.mark ? MARKS[item.kind.mark] : '';
     const text = document.createElement('span');
     item.lines.forEach((line, i) => { if (i) text.append(document.createElement('br')); text.append(line); });
+    const [half, tall] = [Math.ceil(item.width / 2) + 1, Math.ceil((item.lines.length * item.line) / 2)];
+    text.style.lineHeight = `${item.line}px`;
+    text.style.top = `${-tall}px`;
+    if (!item.kind.mark) { text.style.left = `${-half}px`; text.style.width = `${half * 2}px`; }
     element.append(text);
     this.layer.append(element);
     requestAnimationFrame(() => element.classList.add('on'));

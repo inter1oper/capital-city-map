@@ -9,12 +9,13 @@ import { Buildings } from './buildings.js';
 import { Trees } from './trees.js';
 import { createDecks, createLine, createTransit, setLineViewport } from './lines.js';
 import { Shadow } from './shadow.js';
+import { Picker } from './pick.js';
 import { Controls } from './controls.js';
 import { Labels } from './labels.js';
 import { Places } from './places.js';
 import { createUi, LAYERS } from './ui.js';
 
-const START = { x: 4250, z: -6750, distance: 6400, heading: 38, tilt: 27, hour: 16.9 };
+const START = { x: 3000, z: -6900, distance: 3700, heading: 62, tilt: 17, hour: 17.3 };
 const NEAREST_WAIT = 700;         // ms the title stays at least, so that it does not flash
 const LONGEST_WAIT = 6000;        // ms after which the map shows itself with what it has
 
@@ -94,6 +95,7 @@ function run(map, labels, transit, views) {
   const trees = new Trees(map, loader, scene);
   const transitGroup = createTransit(scene, transit);
   const shadow = new Shadow(renderer, terrain, buildings, trees);
+  const picker = new Picker(renderer, camera);
   const controls = new Controls(camera, stage, terrain, map.world);
   const places = new Places(labels, transit.stations);
   const names = new Labels($('labels'), labels, transit.stations, terrain, map);
@@ -237,17 +239,19 @@ function run(map, labels, transit, views) {
     wake();
   }
 
-  function setPin(x, z) {
-    pin = x === null ? null : new THREE.Vector3(x, terrain.surface(x, z).y, z);
+  // On the ground, or at a height of its own on a building.
+  function setPin(x, z, y = null) {
+    pin = x === null ? null : new THREE.Vector3(x, y ?? terrain.surface(x, z).y, z);
+    if (pin) pin.onGround = y === null;
     $('pin').hidden = !pin;
   }
 
-  async function showPoint(hit, label = null) {
+  async function showPoint(hit, label = null, solid = false) {
     clearStreet();
     const spot = terrain.surface(hit.x, hit.z);
-    setPin(hit.x, hit.z);
+    setPin(hit.x, hit.z, solid ? hit.y : null);
     const area = places.areaAt(hit.x, hit.z, spot.wet);
-    const y = label && label.k !== 'water' ? spot.y : hit.y;
+    const { y } = spot;
     const at = `${hit.x.toFixed(1)} ${y.toFixed(1)} ${hit.z.toFixed(1)}`;
     ui.showPlace({
       name: label?.n ?? area.name,
@@ -276,11 +280,14 @@ function run(map, labels, transit, views) {
   let ready = false;
   const ui = createUi({ map, places, views, actions });
   controls.onMode = () => { ui.showMode({ plan: controls.planOn, flying: controls.flying }); wake(); };
-  controls.onClick = (hit) => {
-    const s = hit.clone().project(camera);
-    const label = names.at((s.x * 0.5 + 0.5) * innerWidth, (0.5 - s.y * 0.5) * innerHeight);
-    if (label) showPoint(new THREE.Vector3(label.x, terrain.surface(label.x, label.z).y, label.z), label);
-    else showPoint(hit);
+  controls.solidAt = (x, y) => {
+    const meshes = [...buildings.group.children, ...(decks?.group.children ?? [])].filter((mesh) => mesh.visible && mesh.parent.visible);
+    return shared.uUpright.value < 0.5 ? null : picker.at(x, y, stage.clientWidth, stage.clientHeight, meshes);
+  };
+  controls.onClick = (hit, x, y) => {
+    const label = names.at(x, y);
+    if (label) showPoint(new THREE.Vector3(label.x, 0, label.z), label);
+    else if (hit) showPoint(hit.point, null, hit.solid);
   };
   stage.addEventListener('pointermove', (e) => {
     if (e.pointerType === 'mouse' && !e.buttons) stage.classList.toggle('on-label', Boolean(names.at(e.clientX, e.clientY)));
@@ -291,8 +298,10 @@ function run(map, labels, transit, views) {
   // -- size and sharpness ----------------------------------------------------------------------------------------
 
   let sharpness = Math.min(devicePixelRatio || 1, quality.pixelRatio);
-  const sharpest = sharpness;
+  let sharpest = sharpness;
   function resize() {
+    const finest = Math.min(devicePixelRatio || 1, quality.pixelRatio);      // changes with the browser's zoom and the screen
+    if (finest !== sharpest) sharpness = sharpest = finest;
     const [w, h] = [stage.clientWidth || innerWidth, stage.clientHeight || innerHeight];
     renderer.setPixelRatio(sharpness);
     renderer.setSize(w, h, false);
@@ -361,9 +370,10 @@ function run(map, labels, transit, views) {
     const upright = 1 - controls.plan * 0.97;
     if (upright !== shared.uUpright.value) shadow.stale = true;
     shared.uUpright.value = upright;
+    shared.uTreesOn.value = layers.trees ? upright : 0;
     terrain.moving = buildings.moving = false;
     const height = stage.clientHeight;
-    terrain.update(eye, frustum, height, dt);
+    terrain.update(eye, frustum, height, dt, !ready);
     buildings.update(eye, frustum, dt);
     trees.update(eye, frustum);
     loader.flush();
@@ -377,7 +387,7 @@ function run(map, labels, transit, views) {
     const perPixel = 2 * Math.tan(FOV * Math.PI / 360) * (controls.flying ? above : controls.distance) / height;
     ui.showView(controls.bearing, perPixel);
     if (pin) {
-      if (terrain.changed) pin.y = terrain.surface(pin.x, pin.z).y;
+      if (terrain.changed && pin.onGround) pin.y = terrain.surface(pin.x, pin.z).y;
       const s = pin.clone().project(camera);
       $('pin').style.transform = `translate3d(${((s.x * 0.5 + 0.5) * stage.clientWidth).toFixed(1)}px, ${((0.5 - s.y * 0.5) * height).toFixed(1)}px, 0)`;
       $('pin').style.visibility = s.z < 1 ? '' : 'hidden';
@@ -385,11 +395,13 @@ function run(map, labels, transit, views) {
     if (shownStreet && terrain.changed && !loader.busy) drawStreet();
     if (terrain.changed) names.stale = true;
     if (!loader.busy) terrain.changed = false;
-    if (!ready) opening(now);
+    if (!ready) opening(now, dt);
   }
 
   let most = 1;
-  function opening(now) {
+  let drawnFor = 0;       // ms; a tab in the background draws nothing and must not open half loaded
+  function opening(now, dt) {
+    drawnFor += dt * 1000;
     const waiting = terrain.pending + buildings.pending + trees.pending * 0.5;
     most = Math.max(most, loader.finished + loader.busy);
     const share = loader.finished / most;
@@ -397,7 +409,7 @@ function run(map, labels, transit, views) {
     const enough = terrain.root.data && waiting === 0 && !loader.busy;
     const waited = now - began;
     if (!terrain.root.data && loader.isMissing(terrain.root.key)) { fail('The ground of the map is missing from this build.'); return; }
-    if ((enough && waited > NEAREST_WAIT) || (waited > LONGEST_WAIT && terrain.root.data)) {
+    if ((enough && waited > NEAREST_WAIT) || (drawnFor > LONGEST_WAIT && terrain.root.data)) {
       ready = true;
       api.ready = true;
       progress(1);
@@ -410,8 +422,11 @@ function run(map, labels, transit, views) {
 
   renderer.domElement.addEventListener('webglcontextlost', (e) => {
     e.preventDefault();
-    ui.notice('The graphics card dropped the map. Reload the page to go on.');
+    writeHash();
+    ui.notice('The graphics card dropped the map. It comes back as soon as the card is free.', true);
   });
+  // The tiles' pictures are not kept in memory, so the view is loaded again from its link.
+  renderer.domElement.addEventListener('webglcontextrestored', () => location.reload());
 
   const api = {
     ready: false,

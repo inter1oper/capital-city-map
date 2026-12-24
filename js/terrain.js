@@ -146,13 +146,14 @@ export class Terrain {
   }
 
   // camera: position and frustum; pixels: height of the view in CSS pixels.
-  update(eye, frustum, pixels, seconds) {
+  // atOnce: before the map is shown, tiles take their own shape without a transition.
+  update(eye, frustum, pixels, seconds, atOnce = false) {
     this.frame++;
     this.perSize = pixels / (2 * Math.tan(FOV * Math.PI / 360)) / 512 / quality.texelsPerPixel;
     for (const node of this.visible) node.mesh.visible = false;
     this.visible = [];
     this.pending = 0;
-    this.step = seconds / MORPH_SECONDS;
+    this.step = atOnce ? 1 : seconds / MORPH_SECONDS;
     if (!this.root.data) {
       this.pending++;
       this.#request(this.root, 0);
@@ -192,7 +193,7 @@ export class Terrain {
     const split = !folding && this.#wantsSplit(node, this.#distance(node, eye));
     if (!node.split && split && node.morph >= 1 && node.kids.every((kid) => kid.data)) {
       node.split = true;
-      const wasSeen = node.drawn === this.frame - 1;
+      const wasSeen = node.drawn === this.frame - 1 && this.step < 1;
       for (const kid of node.kids) kid.morph = wasSeen ? 0 : 1;
     }
     if (node.split) {
@@ -201,7 +202,9 @@ export class Terrain {
       for (const kid of node.kids) {
         if (kid.split) { folded = false; continue; }
         const seen = kid.drawn === this.frame - 1;
-        kid.morph = Math.min(1, Math.max(0, kid.morph + (fold ? -this.step : this.step)));
+        // Hurry where finer tiles are waiting already, or a long jump would sharpen level after level.
+        const step = !fold && kid.kids?.length && kid.kids.every((k) => k.data) ? this.step * 3 : this.step;
+        kid.morph = Math.min(1, Math.max(0, kid.morph + (fold ? -step : step)));
         if (fold && !seen) kid.morph = 0;
         if (kid.morph > 0) folded = false;
       }

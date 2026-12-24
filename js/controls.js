@@ -22,6 +22,7 @@ export class Controls {
     this.keys = new Set();
     this.pointers = new Map();
     this.onClick = null;
+    this.solidAt = null;          // (x, y) => the point of a building or bridge under these pixels, or null
     this.onMode = null;
     this.ray = new THREE.Raycaster();
     this.eye = new THREE.Vector3();
@@ -273,6 +274,14 @@ export class Controls {
     return this.terrain.hit(origin, direction);
   }
 
+  // What is seen under these pixels: the ground, or a building in front of it.
+  #pointAt(clientX, clientY) {
+    const ground = this.groundAt(clientX, clientY);
+    const solid = this.solidAt?.(clientX, clientY);
+    const eye = this.camera.position;
+    return solid && (!ground || solid.distanceTo(eye) < ground.distanceTo(eye)) ? { point: solid, solid: true } : ground && { point: ground, solid: false };
+  }
+
   // Where the ray meets the height of the point that was grabbed; kept near, so a drag at the horizon does not leap.
   #slide(clientX, clientY, height) {
     const { origin, direction } = this.rayAt(clientX, clientY);
@@ -298,6 +307,7 @@ export class Controls {
     el.addEventListener('contextmenu', (e) => e.preventDefault());
     el.addEventListener('pointerdown', (e) => {
       el.setPointerCapture(e.pointerId);
+      el.blur();       // or the frame of an earlier key press stays around the map
       el.focus({ preventScroll: true, focusVisible: false });
       this.stop();
       const p = { x: e.clientX, y: e.clientY, turn: e.button === 2 || e.button === 1 || e.ctrlKey || e.metaKey };
@@ -355,15 +365,14 @@ export class Controls {
       if (now - lastTap < 320) {
         clearTimeout(clickTimer);
         lastTap = 0;
-        const hit = this.groundAt(e.clientX, e.clientY);
-        if (hit) this.flyTo(hit.x, hit.z, this.distance * 0.4);
+        const hit = this.#pointAt(e.clientX, e.clientY);
+        if (hit) this.flyTo(hit.point.x, hit.point.z, this.distance * 0.4);
         return;
       }
       lastTap = now;
       const { clientX, clientY } = e;
       clickTimer = setTimeout(() => {
-        const hit = this.groundAt(clientX, clientY);
-        if (hit) this.onClick?.(hit);
+        this.onClick?.(this.#pointAt(clientX, clientY), clientX, clientY);
       }, 330);
     };
     el.addEventListener('pointerup', end);
@@ -423,7 +432,9 @@ export class Controls {
     if (!g.mode) {
       const [ay, by] = [a.y - g.ay, b.y - g.by];
       const spread = Math.abs(Math.hypot(a.x - b.x, a.y - b.y) - Math.hypot(g.ax - g.bx, g.ay - g.by));
-      if (Math.max(Math.abs(ay), Math.abs(by), spread) < 9) return;
+      const most = Math.max(Math.abs(ay), Math.abs(by), spread);
+      // The fingers report one after the other, so a quick swipe looks like one finger until the other has moved too.
+      if (most < 9 || (most < 32 && Math.min(Math.abs(ay), Math.abs(by)) < 2 && Math.abs(ay - by) > 8)) return;
       const together = ay * by > 0 && spread < Math.min(Math.abs(ay), Math.abs(by)) && Math.abs(a.x - g.ax) < Math.abs(ay) * 1.4;
       g.mode = together && !this.planOn ? 'tilt' : 'zoom';
     }

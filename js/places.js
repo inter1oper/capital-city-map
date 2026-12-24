@@ -5,6 +5,13 @@ import { fetchGz } from './format.js';
 const plain = (s) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/ +/g, ' ').trim();
 const KIND_WEIGHT = { island: 0, region: 0, town: 1, airport: 1, district: 2, water: 2, peak: 2, landmark: 2, park: 2, station: 3 };
 
+// Metres. Of two streets that fit a search the longer one is more likely meant.
+function lengthOf(line) {
+  let sum = 0;
+  for (let k = 0; k + 3 < line.length; k += 2) sum += Math.hypot(line[k + 2] - line[k], line[k + 3] - line[k + 1]);
+  return sum;
+}
+
 export class Places {
   constructor(labels, stations) {
     this.labels = labels;
@@ -23,7 +30,7 @@ export class Places {
     this.reading ??= fetchGz(dataUrl('streets.json.gz'))
       .then((buffer) => {
         this.streets = JSON.parse(new TextDecoder().decode(buffer))
-          .map(([name, x, z, line]) => ({ name, key: plain(name), kind: 'street', x, z, line, weight: 4 }));
+          .map(([name, x, z, line]) => ({ name, key: plain(name), kind: 'street', x, z, line, weight: 4 - Math.min(1.4, lengthOf(line) / 2500) }));
         return this.streets;
       })
       .catch((error) => { console.warn(`map: streets not loaded: ${error.message}`); this.streets = []; return this.streets; });

@@ -4,7 +4,8 @@ import { dataUrl, quality } from './config.js';
 import { materials } from './shaders.js';
 
 const LEVEL = 6;
-const CLOSE = 420;         // metres: tiles nearer than this get the rounder crown
+const CLOSE = 420;         // metres: tiles nearer than this get rounder crowns
+const FEW = 2600;          // trees: a close tile with no more than this gets the roundest
 const box = new THREE.Box3();
 
 export class Trees {
@@ -19,7 +20,7 @@ export class Trees {
     scene.add(this.group);
     this.shown = true;
     this.frame = 0;
-    this.crowns = [crown(0), crown(quality.phone ? 0 : 1)];
+    this.crowns = [crown(0), crown(quality.phone ? 0 : 1), crown(quality.phone ? 1 : 2)];
   }
 
   update(eye, frustum) {
@@ -60,7 +61,7 @@ export class Trees {
   // From further away fewer, larger crowns give the same cover.
   #show(tile, distance) {
     const share = Math.min(1, Math.max(0.3, 1.25 - distance / 1700));
-    const mesh = tile.meshes[distance < CLOSE ? 1 : 0];
+    const mesh = tile.meshes[distance >= CLOSE ? 0 : tile.count > FEW ? 1 : 2];
     mesh.visible = true;
     mesh.geometry.instanceCount = Math.ceil(tile.count * share);
     tile.corner.w = share ** -0.42;
@@ -96,7 +97,7 @@ export class Trees {
     for (const tile of this.tiles.values()) {
       const near = Math.abs(tile.west + this.size / 2 - x) < radius + this.size / 2 && Math.abs(tile.north + this.size / 2 - z) < radius + this.size / 2;
       if (near && tile.count && this.frame - tile.used < 2) {
-        found.push(tile.meshes[1].visible ? tile.meshes[1] : tile.meshes[0]);
+        found.push(tile.meshes.find((mesh) => mesh.visible) ?? tile.meshes[0]);
       }
     }
     return found;
