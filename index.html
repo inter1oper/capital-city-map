@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Capital City: map</title>
+<meta name="description" content="The whole world of Capital City as a 3D map: search places and streets, copy game coordinates, see it at any hour.">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M0 0h32v32H0z'/%3E%3Cpath d='M0 23h32v3H0z' fill='%23f49fb6'/%3E%3Cpath d='M16 5c-4 0-6 3-6 6v2h12v-2c0-3-2-6-6-6zM8 14h16v2H8zM9 17h2v4H9zm4 0h2v4h-2zm4 0h2v4h-2zm4 0h2v4h-2z' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="./css/map.css">
+<link rel="modulepreload" href="./vendor/three/three.module.js">
+<link rel="modulepreload" href="./vendor/three/three.core.js">
+<link rel="preload" href="./data/map.json" as="fetch" crossorigin="anonymous">
+</head>
+<body data-state="loading">
+
+<header class="band">
+  <h1 class="title">Capital City</h1>
+  <p class="subtitle">Official map and guide</p>
+  <div class="find" role="search">
+    <svg class="glass" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 1a5.5 5.5 0 1 0 3.3 9.9l3.9 3.9 1.2-1.2-3.9-3.9A5.5 5.5 0 0 0 6.5 1zm0 1.7a3.8 3.8 0 1 1 0 7.6 3.8 3.8 0 0 1 0-7.6z"/></svg>
+    <input id="search" type="text" placeholder="Find a place or street" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search"
+      role="combobox" aria-label="Find a place or street" aria-expanded="false" aria-controls="results" aria-autocomplete="list">
+  </div>
+  <nav class="menu" aria-label="Map panels">
+    <button type="button" data-panel="places" aria-expanded="false" aria-controls="sheet">Places</button>
+    <button type="button" data-panel="views" aria-expanded="false" aria-controls="sheet">Views</button>
+    <button type="button" data-panel="layers" aria-expanded="false" aria-controls="sheet">Layers</button>
+    <button type="button" id="share">Share</button>
+  </nav>
+</header>
+
+<div class="day">
+  <canvas id="day-strip" height="1" aria-hidden="true"></canvas>
+  <input id="hour" type="range" min="5" max="23" step="0.05" aria-label="Time of day">
+  <output id="hour-tab" for="hour"></output>
+</div>
+
+<main>
+  <div id="stage" tabindex="0" role="application" aria-label="3D map. Drag or use the arrow keys to move, plus and minus to zoom, Shift and the arrow keys to turn and tilt."></div>
+  <div id="labels" aria-hidden="true"></div>
+  <div id="pin" aria-hidden="true" hidden><svg viewBox="0 0 24 34"><path class="pin-edge" d="M12 0a12 12 0 0 1 12 12c0 7-7 11-12 22C7 23 0 19 0 12A12 12 0 0 1 12 0z"/><path class="pin-body" d="M12 2a10 10 0 0 1 10 10c0 5.8-5.8 9.6-10 18C7.8 21.6 2 17.8 2 12A10 10 0 0 1 12 2z"/><circle class="pin-eye" cx="12" cy="12" r="4"/></svg></div>
+</main>
+
+<section id="sheet" class="sheet" aria-live="off" hidden>
+  <div id="sheet-body"></div>
+</section>
+
+<div class="tools" role="group" aria-label="View controls">
+  <button type="button" id="compass" aria-label="Turn north up"><svg viewBox="0 0 40 40" aria-hidden="true"><g id="needle"><path class="north" d="M20 5 25 20H15z"/><path class="south" d="M20 35 15 20h10z"/></g></svg></button>
+  <button type="button" id="plan" aria-pressed="false" aria-label="Look straight down"><span>2D</span></button>
+  <button type="button" id="fly" aria-pressed="false" aria-label="Fly with W A S D"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M20 8c1.3 0 1.8 1.8 1.8 3.6v5L32 23v2.6l-10.2-3.2v5.4l3 2.2v2L20 30.6 15.2 32v-2l3-2.2v-5.4L8 25.6V23l10.2-6.4v-5C18.2 9.8 18.7 8 20 8z"/></svg></button>
+  <button type="button" id="closer" aria-label="Zoom in"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M18.8 12h2.4v6.8H28v2.4h-6.8V28h-2.4v-6.8H12v-2.4h6.8z"/></svg></button>
+  <button type="button" id="farther" aria-label="Zoom out"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M12 18.8h16v2.4H12z"/></svg></button>
+</div>
+
+<footer class="colophon">
+  <div class="scale" aria-hidden="true"><i id="scale-bar"></i><span id="scale-text"></span></div>
+  <p><span id="updated"></span> <button type="button" data-panel="help" aria-expanded="false" aria-controls="sheet">Keys and gestures</button></p>
+  <p id="attribution"></p>
+</footer>
+
+<p id="notice" role="status" hidden></p>
+
+<div id="cover" role="status">
+  <p class="cover-title">Capital City</p>
+  <p id="cover-text">Opening the map</p>
+  <progress id="progress" max="1" value="0" aria-label="Loading"></progress>
+</div>
+<noscript><p class="no-script">This map needs JavaScript and WebGL 2.</p></noscript>
+
+<script type="module" src="./js/main.js"></script>
+</body>
+</html>
